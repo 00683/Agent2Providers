@@ -1,4 +1,4 @@
-//! 国际版 OAuth → z/login → 默认项目 zcode-api-key → 优先 copy secret，被上游 403 拒绝时
+//! 国际版 OAuth → z/login → 默认项目 zcode-api-key → 优先 copy secret，被上游拒绝或明确提示接口不存在时
 //! 按 ZCode 4.0 协议调用 access_tokens 换取短期项目访问令牌（PAT）并保存位置供自动续换。
 //! 一次轮询只执行一个阶段，OAuth/biz 令牌仅存于调用方的 flow 隔离状态。
 use super::{
@@ -59,8 +59,15 @@ fn sanitized_message(value: &Value) -> Option<String> {
 }
 
 fn is_copy_refused(error: &Error) -> bool {
-    error.code.as_deref() != Some("forbidden")
-        && (error.status == Some(403) || error.upstream_code == Some(403))
+    if error.code.as_deref() == Some("forbidden")
+        || error.status == Some(401)
+        || error.upstream_code == Some(401)
+    {
+        return false;
+    }
+    matches!(error.status, Some(403 | 404))
+        || matches!(error.upstream_code, Some(403 | 404))
+        || error.message.contains("接口不存在")
 }
 
 fn request(
@@ -553,6 +560,35 @@ mod tests {
 
         let host_forbidden = Error::coded("origin denied", "forbidden");
         assert!(!is_copy_refused(&host_forbidden));
+    }
+
+    #[test]
+    fn copy_missing_endpoint_uses_pat_fallback() {
+        assert!(is_copy_refused(&Error::http(404, "copy endpoint missing")));
+
+        let mut business_404 = Error::http(502, "copy rejected");
+        business_404.upstream_code = Some(404);
+        assert!(is_copy_refused(&business_404));
+
+        // The real login failure used a business error with this exact message.
+        let missing = Error::http(
+            502,
+            "ZCode 国际版编码密钥换取被拒（读取密钥明文：接口不存在）",
+        );
+        assert!(is_copy_refused(&missing));
+    }
+
+    #[test]
+    fn copy_fallback_preserves_auth_host_and_transport_errors() {
+        for status in [401, 408, 429, 500, 502, 503, 504] {
+            assert!(!is_copy_refused(&Error::http(status, "request failed")));
+        }
+        let mut business_401 = Error::http(502, "接口不存在");
+        business_401.upstream_code = Some(401);
+        assert!(!is_copy_refused(&business_401));
+        assert!(!is_copy_refused(&Error::http(401, "接口不存在")));
+        let denied = Error::http(404, "接口不存在").with_code("forbidden");
+        assert!(!is_copy_refused(&denied));
     }
 
     #[test]

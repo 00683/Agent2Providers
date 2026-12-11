@@ -1,6 +1,6 @@
 [package]
 name = "agent2api-wasm-zcode-intl"
-version = "0.1.6"
+version = "0.1.6+copyfix.20261211.1"
 edition = "2021"
 license = "AGPL-3.0-only"
 

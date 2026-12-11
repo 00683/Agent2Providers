@@ -1,0 +1,63 @@
+name: ZCode international copy endpoint repair
+on:
+  push:
+    branches: [fix/zcode-intl-copy-endpoint-20261211]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: wasm -> target
+          key: zcode-intl-copyfix
+      - name: Confirm original predicate fails the missing-endpoint regression
+        shell: bash
+        run: |
+          cp wasm/zcode-intl/src/login_key.rs /tmp/login_key.fixed.rs
+          python3 - <<'PY'
+          import pathlib, re, subprocess
+          path = pathlib.Path('wasm/zcode-intl/src/login_key.rs')
+          baseline = subprocess.check_output(['git', 'show', 'b7341a093df3611e860a86d474b962908791399d:' + path.as_posix()], text=True)
+          pattern = r'fn is_copy_refused\(error: &Error\) -> bool \{\n.*?\n\}'
+          original = re.search(pattern, baseline, re.S).group(0)
+          fixed = path.read_text()
+          result, count = re.subn(pattern, lambda _: original, fixed, count=1, flags=re.S)
+          assert count == 1
+          path.write_text(result)
+          PY
+          set +e
+          cargo test --manifest-path wasm/Cargo.toml -p agent2api-wasm-zcode-intl --locked --lib login_key::tests::copy_missing_endpoint_uses_pat_fallback -- --exact > /tmp/regression-before.log 2>&1
+          result=$?
+          set -e
+          cat /tmp/regression-before.log
+          cp /tmp/login_key.fixed.rs wasm/zcode-intl/src/login_key.rs
+          test "$result" -ne 0
+          grep -q 'test result: FAILED' /tmp/regression-before.log
+      - name: Validate repaired login fallback and error handling
+        run: cargo test --manifest-path wasm/Cargo.toml -p agent2api-wasm-zcode-intl --locked --lib login_key::tests
+      - name: Build international plugin using repository packaging
+        run: node wasm/build.mjs zcode-intl
+      - name: Record build provenance
+        shell: bash
+        run: |
+          git rev-parse HEAD > wasm/dist/source-commit.txt
+          cp /tmp/regression-before.log wasm/dist/regression-before.log
+      - uses: actions/upload-artifact@v4
+        with:
+          name: zcode-intl-copyfix
+          path: wasm/dist/*
+          if-no-files-found: error
+          retention-days: 3

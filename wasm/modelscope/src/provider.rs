@@ -61,7 +61,7 @@ fn metadata(region: Region) -> Value {
         "refusal_finishes": ["content_filter", "safety"], "refusal_markers": [],
         "default_models": []
     });
-    attach(
+    let mut meta = attach(
         meta,
         vec![
             class("auth", &[401, 403], &[]),
@@ -69,7 +69,15 @@ fn metadata(region: Region) -> Value {
         vec![
             rule("ms_quota", "魔粒额度用完或未验证邮箱", "魔粒额度耗尽或需邮箱验证时，按上游次日恢复时间冷却当前账号并切换其他账号。", "quota", &[], "", "switch_account", "upstream", 3600, true, 43200, "account"),
         ],
-    )
+    );
+    if matches!(region, Region::Intl) {
+        meta["error_classifications"].as_array_mut().unwrap().insert(0,
+            class("transient", &[400], &[chat::MM_TIMEOUT]));
+        meta["error_rules"].as_array_mut().unwrap().insert(0,
+            rule("ms_intl_mm_timeout", "图片下载超时", "输出前上游临时下载超时，切换可用账号。",
+                "transient", &[400], chat::MM_TIMEOUT, "switch_account", "none", 0, false, 0, "model"));
+    }
+    meta
 }
 
 pub fn handle(region: Region, method: &str, params: Value) -> Result<Value> {

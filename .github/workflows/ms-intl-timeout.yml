@@ -1,0 +1,23 @@
+name: MS international timeout
+on:
+  push:
+    branches: ['fix/ms-intl-image-timeout-20261215']
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - run: rustup target add wasm32-unknown-unknown
+      - run: cargo test --manifest-path wasm/Cargo.toml --locked -p agent2api-wasm-modelscope-intl --lib
+      - run: node wasm/build.mjs modelscope-intl
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ms-intl
+          path: wasm/dist/*.zip*
+          if-no-files-found: error
+          retention-days: 7

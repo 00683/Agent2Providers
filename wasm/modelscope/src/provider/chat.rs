@@ -221,7 +221,7 @@ pub fn forward(region: Region, mut params: Value) -> Result<()> {
         source.check()?;
         let mut error = errors::from_bytes(region, status, &bytes);
         error.message = error.message.replace(token, "[凭据已隐藏]");
-        return Err(error);
+        return Err(tag_timeout(region, error, false));
     }
     let mut output = Output::default();
     match output.consume(region, &source, response) {
@@ -231,7 +231,41 @@ pub fn forward(region: Region, mut params: Value) -> Result<()> {
             if output.started {
                 sdk::stream_event(&errors::event(&error))?;
             }
-            Err(error)
+            Err(tag_timeout(region, error, output.started))
         }
     }
+}
+
+pub(super) const MM_TIMEOUT: &str = "ms_intl_multimodal_timeout";
+
+fn tag_timeout(region: Region, error: Error, started: bool) -> Error {
+    let raw = error.message.trim().trim_end_matches('.');
+    let raw = raw.strip_prefix("上游返回 400: ").unwrap_or(raw);
+    let raw = raw.strip_prefix("An error occurred in model serving, error message is: ").unwrap_or(raw);
+    if matches!(region, Region::Intl) && !started && error.status == Some(400)
+        && matches!(raw, "[Temporary multimodal download failure: timeout]" | "Temporary multimodal download failure: timeout") {
+        return error.with_code(MM_TIMEOUT);
+    }
+    error
+}
+
+#[test]
+fn image_timeout_policy() {
+    let msg = "An error occurred in model serving, error message is: [Temporary multimodal download failure: timeout]";
+    for (region, status, started, message, expected) in [
+        (Region::Intl,400,false,msg,true), (Region::Cn,400,false,msg,false),
+        (Region::Intl,400,true,msg,false), (Region::Intl,502,false,msg,false),
+        (Region::Intl,400,false,"invalid image",false)
+    ] {
+        let e = errors::http_error(region,status,&json!({"error":{"message":message}}));
+        let original = e.message.clone();
+        let e = tag_timeout(region,e,started);
+        assert_eq!(e.message, original);
+        assert_eq!(e.status, Some(status));
+        assert_eq!(e.code.as_deref()==Some(MM_TIMEOUT),expected);
+    }
+    let meta = super::metadata(Region::Intl);
+    assert_eq!(meta["error_rules"][0]["code"], MM_TIMEOUT);
+    assert_eq!(meta["error_rules"][0]["action"], "switch_account");
+    assert_ne!(super::metadata(Region::Cn)["error_rules"][0]["code"], MM_TIMEOUT);
 }
